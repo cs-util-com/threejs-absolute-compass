@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"
+  />
+  <title>Three.js Absolute Orientation Compass</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #10131a;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    #hud {
+      position: fixed;
+      inset: env(safe-area-inset-top) 0 auto 0;
+      z-index: 2;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px;
+      pointer-events: none;
+    }
+
+    .panel {
+      max-width: min(520px, calc(100vw - 24px));
+      padding: 10px 12px;
+      border: 1px solid rgb(255 255 255 / 18%);
+      border-radius: 10px;
+      background: rgb(10 13 18 / 78%);
+      box-shadow: 0 6px 24px rgb(0 0 0 / 25%);
+      backdrop-filter: blur(8px);
+    }
+
+    #heading {
+      min-width: 92px;
+      text-align: center;
+      font-size: 26px;
+      font-weight: 750;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #status {
+      margin-top: 4px;
+      color: #cbd5e1;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    #start {
+      position: fixed;
+      left: 50%;
+      bottom: calc(20px + env(safe-area-inset-bottom));
+      z-index: 3;
+      transform: translateX(-50%);
+      min-width: 190px;
+      padding: 13px 18px;
+      border: 0;
+      border-radius: 999px;
+      background: #f8fafc;
+      color: #111827;
+      font: inherit;
+      font-weight: 750;
+      cursor: pointer;
+      box-shadow: 0 8px 28px rgb(0 0 0 / 35%);
+    }
+
+    #start:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    #error {
+      display: none;
+      margin-top: 7px;
+      color: #fecaca;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="panel">
+      <strong>Absolute orientation compass</strong>
+      <div id="status">Press “Start compass” on an Android phone.</div>
+      <div id="error"></div>
+    </div>
+    <div id="heading" class="panel">—</div>
+  </div>
+
+  <button id="start" type="button">Start compass</button>
+
+  <script type="module">
+    import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js";
+
+    const statusElement = document.querySelector("#status");
+    const errorElement = document.querySelector("#error");
+    const headingElement = document.querySelector("#heading");
+    const startButton = document.querySelector("#start");
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x10131a);
+    scene.fog = new THREE.Fog(0x10131a, 14, 30);
+
+    const camera = new THREE.PerspectiveCamera(
+      65,
+      window.innerWidth / window.innerHeight,
+      0.05,
+      50
+    );
+    camera.position.set(0, 1.6, 0);
+    camera.quaternion.identity();
+    scene.add(camera);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.body.prepend(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x273244, 2.2));
+
+    const directionalLight = new THREE.DirectionalLight(0xffffff, 2.5);
+    directionalLight.position.set(3, 8, 4);
+    scene.add(directionalLight);
+
+    const grid = new THREE.GridHelper(24, 24, 0x526074, 0x293242);
+    grid.position.y = 0;
+    scene.add(grid);
+
+    const compass = new THREE.Group();
+    scene.add(compass);
+
+    const cubeGeometry = new THREE.BoxGeometry(1.2, 1.2, 1.2);
+    const smallCubeGeometry = new THREE.BoxGeometry(0.35, 0.35, 0.35);
+
+    const cardinalDirections = [
+      { label: "N", position: [0, 1.6, -7], color: 0xef4444 },
+      { label: "E", position: [7, 1.6, 0], color: 0x38bdf8 },
+      { label: "S", position: [0, 1.6, 7], color: 0x94a3b8 },
+      { label: "W", position: [-7, 1.6, 0], color: 0x38bdf8 },
+    ];
+
+    for (const direction of cardinalDirections) {
+      const material = new THREE.MeshStandardMaterial({
+        color: direction.color,
+        roughness: 0.55,
+        metalness: 0.05,
+      });
+
+      const cube = new THREE.Mesh(cubeGeometry, material);
+      cube.position.fromArray(direction.position);
+      compass.add(cube);
+
+      const label = createTextSprite(direction.label, direction.color);
+      label.position.set(
+        direction.position[0],
+        direction.position[1] + 1.3,
+        direction.position[2]
+      );
+      compass.add(label);
+    }
+
+    // Small cubes complete the compass ring.
+    const ringMaterial = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.7,
+    });
+
+    for (let i = 0; i < 32; i++) {
+      const angle = (i / 32) * Math.PI * 2;
+      const marker = new THREE.Mesh(smallCubeGeometry, ringMaterial);
+      marker.position.set(Math.sin(angle) * 7, 0.18, -Math.cos(angle) * 7);
+      marker.rotation.y = angle;
+      compass.add(marker);
+    }
+
+    // A line of red cubes makes north visually obvious even without reading the label.
+    const northMaterial = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      roughness: 0.55,
+    });
+
+    for (let i = 0; i < 5; i++) {
+      const marker = new THREE.Mesh(smallCubeGeometry, northMaterial);
+      marker.position.set(0, 0.25, -2.2 - i * 0.8);
+      compass.add(marker);
+    }
+
+    function createTextSprite(text, color) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 256;
+      canvas.height = 256;
+
+      const context = canvas.getContext("2d");
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = "rgba(9, 12, 18, 0.82)";
+      context.beginPath();
+      context.roundRect(28, 28, 200, 200, 34);
+      context.fill();
+
+      context.strokeStyle = `#${color.toString(16).padStart(6, "0")}`;
+      context.lineWidth = 10;
+      context.stroke();
+
+      context.fillStyle = "#ffffff";
+      context.font = "700 142px system-ui, sans-serif";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(text, 128, 137);
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+
+      const material = new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthTest: true,
+      });
+
+      const sprite = new THREE.Sprite(material);
+      sprite.scale.set(1.45, 1.45, 1);
+      return sprite;
+    }
+
+    let sensor = null;
+    let hasSensorReading = false;
+
+    const targetCameraQuaternion = new THREE.Quaternion();
+    const sensorQuaternion = new THREE.Quaternion();
+
+    /*
+      AbsoluteOrientationSensor uses an Earth frame:
+        +X = east
+        +Y = magnetic north
+        +Z = up
+
+      This Three.js scene uses:
+        +X = east
+        +Y = up
+        -Z = north
+
+      Rotating -90 degrees around X converts Earth coordinates into this
+      Three.js world coordinate system.
+    */
+    const earthToThreeQuaternion = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(1, 0, 0),
+      -Math.PI / 2
+    );
+
+    async function startCompass() {
+      clearError();
+
+      if (!window.isSecureContext) {
+        showError(
+          "Sensors require a secure context. Open this page through HTTPS or localhost."
+        );
+        return;
+      }
+
+      if (!("AbsoluteOrientationSensor" in window)) {
+        showError(
+          "AbsoluteOrientationSensor is not available in this browser. Test with Chrome on Android."
+        );
+        return;
+      }
+
+      startButton.disabled = true;
+      statusElement.textContent = "Starting absolute orientation sensor…";
+
+      try {
+        sensor = new AbsoluteOrientationSensor({
+          frequency: 60,
+          referenceFrame: "screen",
+        });
+
+        sensor.addEventListener("reading", () => {
+          if (!sensor.quaternion) {
+            return;
+          }
+
+          // Sensor quaternion maps the current screen-local frame into Earth.
+          sensorQuaternion.fromArray(sensor.quaternion).normalize();
+
+          // Three camera quaternion maps camera-local coordinates into Three world.
+          targetCameraQuaternion
+            .copy(earthToThreeQuaternion)
+            .multiply(sensorQuaternion)
+            .normalize();
+
+          hasSensorReading = true;
+          statusElement.textContent =
+            `Running · magnetic north · screen frame · ${orientationDescription()}`;
+        });
+
+        sensor.addEventListener("activate", () => {
+          statusElement.textContent = "Sensor active; waiting for the first reading…";
+        });
+
+        sensor.addEventListener("error", (event) => {
+          const name = event.error?.name ?? "SensorError";
+          const message = event.error?.message ?? "The sensor could not be started.";
+
+          if (name === "NotAllowedError") {
+            showError(
+              "Motion-sensor permission was denied. Allow motion sensors for this site in Chrome settings."
+            );
+          } else if (name === "NotReadableError") {
+            showError(
+              "The absolute orientation sensor is unavailable or could not obtain magnetometer data."
+            );
+          } else {
+            showError(`${name}: ${message}`);
+          }
+        });
+
+        sensor.start();
+      } catch (error) {
+        showError(`${error.name ?? "Error"}: ${error.message ?? error}`);
+      }
+    }
+
+    function orientationDescription() {
+      const type = screen.orientation?.type ?? "unknown orientation";
+      const angle = screen.orientation?.angle ?? window.orientation ?? 0;
+      return `${type}, ${angle}°`;
+    }
+
+    function showError(message) {
+      errorElement.style.display = "block";
+      errorElement.textContent = message;
+      statusElement.textContent = "Compass not running.";
+      startButton.disabled = false;
+      startButton.textContent = "Try again";
+    }
+
+    function clearError() {
+      errorElement.style.display = "none";
+      errorElement.textContent = "";
+    }
+
+    startButton.addEventListener("click", startCompass);
+
+    screen.orientation?.addEventListener("change", () => {
+      if (hasSensorReading) {
+        statusElement.textContent =
+          `Running · magnetic north · screen frame · ${orientationDescription()}`;
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+    const forward = new THREE.Vector3();
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const deltaSeconds = Math.min(clock.getDelta(), 0.1);
+
+      if (hasSensorReading) {
+        // Frame-rate-independent smoothing. Remove slerp and copy the target
+        // directly if completely raw motion is preferred.
+        const smoothing = 1 - Math.exp(-14 * deltaSeconds);
+        camera.quaternion.slerp(targetCameraQuaternion, smoothing);
+
+        forward.set(0, 0, -1).applyQuaternion(camera.quaternion);
+        const horizontalLength = Math.hypot(forward.x, forward.z);
+
+        if (horizontalLength < 0.08) {
+          headingElement.textContent = "vertical";
+        } else {
+          const heading =
+            (THREE.MathUtils.radToDeg(Math.atan2(forward.x, -forward.z)) + 360) %
+            360;
+          headingElement.textContent = `${Math.round(heading)
+            .toString()
+            .padStart(3, "0")}°`;
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>

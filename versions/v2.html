@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Three.js Absolute Orientation Compass</title>
+    <style>
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background-color: #111; 
+            font-family: sans-serif; 
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+        #info { 
+            color: white; 
+            background: rgba(0, 0, 0, 0.7); 
+            padding: 15px; 
+            border-radius: 8px;
+            text-align: center;
+            width: 80%;
+            max-width: 400px;
+        }
+        #start-btn { 
+            pointer-events: auto;
+            padding: 15px 30px; 
+            font-size: 18px; 
+            font-weight: bold;
+            background: #fff;
+            color: #000;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer; 
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+        #start-btn:active {
+            transform: scale(0.98);
+        }
+    </style>
+</head>
+<body>
+    <div id="ui-layer">
+        <div id="info">Waiting for sensor start...<br>(Must run on HTTPS or localhost)</div>
+        <button id="start-btn">Start Compass</button>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- 1. Scene Setup ---
+        const scene = new THREE.Scene();
+        
+        // Use a standard Perspective Camera
+        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 20, 10);
+        scene.add(dirLight);
+
+        // --- 2. Compass Rose Construction ---
+        // Earth mapping in Web Sensor API: Y is North.
+        // Three.js default camera looks down -Z. 
+        // We will map Sensor Y (North) to Three.js -Z.
+        
+        const createCube = (color, x, y, z, isNorth = false) => {
+            const geometry = new THREE.BoxGeometry(isNorth ? 1.5 : 1, isNorth ? 1.5 : 1, isNorth ? 2 : 1);
+            const material = new THREE.MeshStandardMaterial({ color, roughness: 0.2, metalness: 0.1 });
+            const mesh = new THREE.Mesh(geometry, material);
+            mesh.position.set(x, y, z);
+            scene.add(mesh);
+            return mesh;
+        };
+
+        // North: Red (Negative Z)
+        createCube(0xff0000, 0, 0, -5, true); 
+        // South: Blue (Positive Z)
+        createCube(0x0000ff, 0, 0, 5);
+        // East: Green (Positive X)
+        createCube(0x00ff00, 5, 0, 0);
+        // West: Yellow (Negative X)
+        createCube(0xffff00, -5, 0, 0);
+
+        // Floor grid for visual reference
+        const gridHelper = new THREE.GridHelper(20, 20, 0xffffff, 0x444444);
+        gridHelper.position.y = -2;
+        scene.add(gridHelper);
+
+        // --- 3. Sensor API Logic ---
+        const startButton = document.getElementById('start-btn');
+        const infoText = document.getElementById('info');
+        
+        let sensor = null;
+
+        function initSensor() {
+            if (!('AbsoluteOrientationSensor' in window)) {
+                infoText.innerHTML = '<b>Error:</b> AbsoluteOrientationSensor not supported on this browser/device.';
+                return;
+            }
+
+            // Using try/catch as permission requests can sometimes fail depending on the browser's implementation
+            try {
+                // Initialize at 60Hz
+                sensor = new AbsoluteOrientationSensor({ frequency: 60 });
+                
+                sensor.addEventListener('error', (event) => {
+                    infoText.innerText = `Sensor Error: ${event.error.name}`;
+                });
+
+                // Quaternions for transforming the coordinate spaces
+                const sensorQ = new THREE.Quaternion();
+                const outQ = new THREE.Quaternion();
+                const screenTransform = new THREE.Quaternion();
+                
+                // Maps Sensor World (Z up, Y North) to Three.js World (Y up, -Z North)
+                // This is a -90 degree rotation around the X axis.
+                const worldTransform = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+
+                sensor.addEventListener('reading', () => {
+                    // 1. Get the raw absolute quaternion
+                    sensorQ.fromArray(sensor.quaternion);
+
+                    // 2. Adjust for Screen Orientation (Portrait vs Landscape)
+                    // Fallback to window.orientation for older iOS devices if needed
+                    const angle = window.screen.orientation ? window.screen.orientation.angle : (window.orientation || 0);
+                    
+                    // Rotate around the local Z axis to compensate for the screen physical rotation
+                    const minusHalfAngle = -angle / 2 * (Math.PI / 180);
+                    screenTransform.set(0, 0, Math.sin(minusHalfAngle), Math.cos(minusHalfAngle));
+
+                    // 3. Combine transforms
+                    // Start with the Earth-to-WebGL transform
+                    outQ.copy(worldTransform);
+                    // Apply device physical rotation
+                    outQ.multiply(sensorQ);
+                    // Apply screen layout compensation
+                    outQ.multiply(screenTransform);
+
+                    // 4. Update Camera
+                    camera.quaternion.copy(outQ);
+                    
+                    infoText.innerHTML = `Orientation Tracking Active.<br><b>Red Cube is North.</b><br>Screen Angle: ${angle}°`;
+                });
+
+                sensor.start();
+                startButton.style.display = 'none';
+                infoText.innerText = 'Sensor starting... Move device around.';
+
+            } catch (error) {
+                infoText.innerText = `Initialization failed: ${error.name}`;
+            }
+        }
+
+        // Many browsers require a user gesture before sensors can start reading
+        startButton.addEventListener('click', () => {
+            if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+                // iOS 13+ permission request (mostly for relative deviceorientation, but good practice to include)
+                DeviceMotionEvent.requestPermission()
+                    .then(response => {
+                        if (response == 'granted') initSensor();
+                        else infoText.innerText = 'Permission denied.';
+                    })
+                    .catch(console.error);
+            } else {
+                initSensor();
+            }
+        });
+
+        // --- 4. Render Loop & Resizing ---
+        function animate() {
+            requestAnimationFrame(animate);
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
